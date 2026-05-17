@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title>AI Code Reviewer</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0f0f0f;
+      color: #e8e8e8;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── TOP TOOLBAR ── */
+    #toolbar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      background: #161616;
+      border-bottom: 1px solid #2a2a2a;
+      flex-shrink: 0;
+      z-index: 10;
+    }
+
+    #toolbar h1 {
+      font-size: 15px;
+      font-weight: 600;
+      color: #fff;
+      letter-spacing: 0.02em;
+      margin-right: auto;
+    }
+
+    #language {
+      background: #222;
+      color: #e8e8e8;
+      border: 1px solid #3a3a3a;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+      cursor: pointer;
+      outline: none;
+    }
+    #language:hover { border-color: #555; }
+
+    #review-button {
+      background: #2ea043;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 7px 18px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    #review-button:hover { background: #3ab54e; }
+    #review-button:disabled { background: #1e6e30; color: #aaa; cursor: not-allowed; }
+
+    #status-badge {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 12px;
+      display: none;
+    }
+    #status-badge.running  { display: inline-block; background: #1e3a5f; color: #60a5fa; }
+    #status-badge.done     { display: inline-block; background: #14532d; color: #4ade80; }
+    #status-badge.error    { display: inline-block; background: #450a0a; color: #f87171; }
+
+    /* ── MAIN SPLIT PANE ── */
+    #main {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    #editor-pane {
+      width: 55%;
+      height: 100%;
+      border-right: 1px solid #2a2a2a;
+      flex-shrink: 0;
+    }
+
+    /* ── REVIEW PANE ── */
+    #review-pane {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background: #111;
+    }
+
+    #review-pane-header {
+      padding: 10px 16px;
+      font-size: 12px;
+      font-weight: 500;
+      color: #666;
+      border-bottom: 1px solid #1e1e1e;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+
+    #review-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+    }
+
+    /* ── EMPTY STATE ── */
+    #empty-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      color: #444;
+      gap: 8px;
+      font-size: 14px;
+    }
+    #empty-state svg { opacity: 0.3; }
+
+    /* ── REVIEW CONTENT FORMATTING ── */
+    #review-content { display: none; }
+
+    .review-section {
+      margin-bottom: 18px;
+      background: #1a1a1a;
+      border: 1px solid #2a2a2a;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .review-section-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      border-bottom: 1px solid #2a2a2a;
+    }
+
+    .review-section-body {
+      padding: 12px 14px;
+      font-size: 13.5px;
+      line-height: 1.7;
+      color: #ccc;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* keyword colors */
+    .kw-bug        { color: #f87171; font-weight: 600; }
+    .kw-security   { color: #fb923c; font-weight: 600; }
+    .kw-warning    { color: #facc15; font-weight: 600; }
+    .kw-suggestion { color: #4ade80; font-weight: 600; }
+
+    /* raw streaming box (shown while streaming before sections are parsed) */
+    #raw-stream {
+      font-size: 13.5px;
+      line-height: 1.8;
+      color: #ccc;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* spinner */
+    .dot-spinner {
+      display: inline-flex;
+      gap: 4px;
+      align-items: center;
+      margin-left: 4px;
+    }
+    .dot-spinner span {
+      width: 5px; height: 5px;
+      border-radius: 50%;
+      background: #60a5fa;
+      animation: blink 1.2s infinite;
+    }
+    .dot-spinner span:nth-child(2) { animation-delay: 0.2s; }
+    .dot-spinner span:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes blink { 0%,80%,100% { opacity:0.2; } 40% { opacity:1; } }
+
+    /* scrollbar */
+    #review-scroll::-webkit-scrollbar { width: 6px; }
+    #review-scroll::-webkit-scrollbar-track { background: transparent; }
+    #review-scroll::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
+  </style>
+</head>
+<body>
+
+  <!-- TOOLBAR -->
+  <div id="toolbar">
+    <h1>⚡ AI Code Reviewer</h1>
+    <span id="status-badge"></span>
+    <select id="language">
+      <option value="Python">Python</option>
+      <option value="JavaScript">JavaScript</option>
+      <option value="TypeScript">TypeScript</option>
+      <option value="Java">Java</option>
+      <option value="C++">C++</option>
+      <option value="Go">Go</option>
+      <option value="Rust">Rust</option>
+      <option value="SQL">SQL</option>
+      <option value="Bash">Bash</option>
+      <option value="HTML">HTML</option>
+    </select>
+    <button id="review-button">▶ Review Code</button>
+  </div>
+
+  <!-- MAIN -->
+  <div id="main">
+    <div id="editor-pane"></div>
+
+    <div id="review-pane">
+      <div id="review-pane-header">Analysis</div>
+      <div id="review-scroll">
+
+        <div id="empty-state">
+          <svg width="36" height="36" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
+              d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/>
+          </svg>
+          <span>Paste code and click Review</span>
+        </div>
+
+        <div id="review-content">
+          <div id="raw-stream"></div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.50.0/min/vs/loader.js"></script>
+  <script>
+    require.config({ paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.50.0/min/vs' }});
+    require(['vs/editor/editor.main'], function () {
+
+      // ── Monaco setup ──
+      var editor = monaco.editor.create(document.getElementById('editor-pane'), {
+        value: '',
+        language: 'python',
+        theme: 'vs-dark',
+        fontSize: 14,
+        minimap: { enabled: false },
+        padding: { top: 12 },
+        scrollBeyondLastLine: false,
+        lineNumbers: 'on',
+      });
+
+      // sync language dropdown → monaco syntax highlighting
+      document.getElementById('language').addEventListener('change', function () {
+        var map = {
+          Python:'python', JavaScript:'javascript', TypeScript:'typescript',
+          Java:'java', 'C++':'cpp', Go:'go', Rust:'rust',
+          SQL:'sql', Bash:'shell', HTML:'html'
+        };
+        monaco.editor.setModelLanguage(editor.getModel(), map[this.value] || 'plaintext');
+      });
+
+      // ── refs ──
+      var btn          = document.getElementById('review-button');
+      var badge        = document.getElementById('status-badge');
+      var emptyState   = document.getElementById('empty-state');
+      var reviewContent= document.getElementById('review-content');
+      var rawStream    = document.getElementById('raw-stream');
+      var reviewScroll = document.getElementById('review-scroll');
+
+      var activeSocket = null;
+      var fullText     = '';
+
+      // ── highlight keywords ──
+      function highlight(text) {
+        return text
+          .replace(/\b(Bug|Bugs)\b/g,        '<span class="kw-bug">$1</span>')
+          .replace(/\b(Security)\b/g,         '<span class="kw-security">$1</span>')
+          .replace(/\b(Warning|Warnings)\b/g, '<span class="kw-warning">$1</span>')
+          .replace(/\b(Suggestion|Suggestions)\b/g, '<span class="kw-suggestion">$1</span>');
+      }
+
+      // ── reset panel for a new review ──
+      function resetPanel() {
+        fullText = '';
+        rawStream.innerHTML = '';
+        emptyState.style.display  = 'none';
+        reviewContent.style.display = 'block';
+        badge.className   = 'running';
+        badge.innerHTML   = 'Analysing <span class="dot-spinner"><span></span><span></span><span></span></span>';
+        btn.disabled      = true;
+      }
+
+      // ── finish ──
+      function finishPanel() {
+        badge.className   = 'done';
+        badge.textContent = '✓ Done';
+        btn.disabled      = false;
+      }
+
+      function errorPanel(msg) {
+        badge.className   = 'error';
+        badge.textContent = '✗ Error';
+        btn.disabled      = false;
+        rawStream.innerHTML += '<span style="color:#f87171">' + msg + '</span>';
+      }
+
+      // ── Review button ──
+      btn.addEventListener('click', function () {
+        var code     = editor.getValue().trim();
+        var language = document.getElementById('language').value;
+
+        if (!code) {
+          errorPanel('No code to review.');
+          return;
+        }
+
+        // FIX #4 — close previous socket so old results don't bleed in
+        if (activeSocket && activeSocket.readyState !== WebSocket.CLOSED) {
+          activeSocket.onmessage = null;
+          activeSocket.close();
+        }
+
+        resetPanel();
+
+        var socket = new WebSocket('ws://localhost:8000/ws/review');
+        activeSocket = socket;
+
+        socket.onopen = function () {
+          socket.send(JSON.stringify({ code: code, language: language }));
+        };
+
+        socket.onmessage = function (event) {
+          if (event.data === '##DONE##') {
+            finishPanel();
+            socket.close();
+            return;
+          }
+
+          fullText += event.data;
+
+          // render with keyword highlights, preserve whitespace/newlines
+          rawStream.innerHTML = highlight(
+            fullText
+              .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+          )
+          // re-apply highlights after escaping
+          .replace(/&lt;span class=/g, '<span class=')
+          .replace(/&gt;(.*?)&lt;\/span&gt;/g, '>$1</span>');
+
+          // FIX — simpler, correct highlight after HTML-safe escaping
+          rawStream.innerHTML = highlightSafe(fullText);
+
+          // auto-scroll
+          reviewScroll.scrollTop = reviewScroll.scrollHeight;
+        };
+
+        socket.onerror = function () {
+          errorPanel('WebSocket connection error.');
+          btn.disabled = false;
+        };
+
+        socket.onclose = function (e) {
+          if (!e.wasClean && badge.className === 'running') {
+            errorPanel('Connection dropped unexpectedly.');
+            btn.disabled = false;
+          }
+        };
+      });
+
+      // safe highlight: escape HTML first, then inject spans
+      function highlightSafe(text) {
+        var escaped = text
+          .replace(/&/g,'&amp;')
+          .replace(/</g,'&lt;')
+          .replace(/>/g,'&gt;');
+        return escaped
+          .replace(/\b(Bugs?)\b/g,              '<span class="kw-bug">$1</span>')
+          .replace(/\b(Security)\b/g,            '<span class="kw-security">$1</span>')
+          .replace(/\b(Warnings?)\b/g,           '<span class="kw-warning">$1</span>')
+          .replace(/\b(Suggestions?)\b/g,        '<span class="kw-suggestion">$1</span>');
+      }
+
+      // resize monaco when window resizes
+      window.addEventListener('resize', function () { editor.layout(); });
+    });
+  </script>
+</body>
+</html>
